@@ -60,6 +60,10 @@ type IDPServer struct {
 	refreshToken  map[string]*AuthRequest  // keyed by random hex
 	funnelClients map[string]*FunnelClient // keyed by client ID
 
+	// persistRefreshTokens is set by LoadRefreshTokens. When true, every
+	// change to refreshToken is written to the state directory.
+	persistRefreshTokens bool
+
 	// for bypassing application capability checks for testing
 	// see issue #44
 	bypassAppCapCheck bool
@@ -219,10 +223,15 @@ func (s *IDPServer) CleanupExpiredTokens() {
 	}
 
 	// Clean up refresh tokens (if they have an expiry)
+	removed := false
 	for token, ar := range s.refreshToken {
 		if !ar.ValidTill.IsZero() && now.After(ar.ValidTill) {
 			delete(s.refreshToken, token)
+			removed = true
 		}
+	}
+	if removed {
+		s.saveRefreshTokensLocked()
 	}
 }
 
