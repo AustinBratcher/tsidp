@@ -52,7 +52,7 @@ func TestRefreshTokensSurviveRestart(t *testing.T) {
 	s1 := newRefreshStoreServer(t, dir)
 
 	s1.mu.Lock()
-	s1.refreshToken["live"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("live")] = &AuthRequest{
 		FunnelRP:   s1.funnelClients["test-client"],
 		ClientID:   "test-client",
 		Scopes:     []string{"openid", "email"},
@@ -60,12 +60,12 @@ func TestRefreshTokensSurviveRestart(t *testing.T) {
 		RemoteUser: refreshStoreTestUser(),
 		ValidTill:  time.Now().Add(time.Hour),
 	}
-	s1.refreshToken["expired"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("expired")] = &AuthRequest{
 		FunnelRP:  s1.funnelClients["test-client"],
 		ClientID:  "test-client",
 		ValidTill: time.Now().Add(-time.Hour),
 	}
-	s1.refreshToken["client-gone"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("client-gone")] = &AuthRequest{
 		FunnelRP:  &FunnelClient{ID: "deleted-client", Secret: "x"},
 		ClientID:  "deleted-client",
 		ValidTill: time.Now().Add(time.Hour),
@@ -91,13 +91,13 @@ func TestRefreshTokensSurviveRestart(t *testing.T) {
 
 	s2 := newRefreshStoreServer(t, dir)
 
-	if _, ok := s2.refreshToken["expired"]; ok {
+	if _, ok := s2.refreshToken[hashRefreshToken("expired")]; ok {
 		t.Error("an expired token was loaded")
 	}
-	if _, ok := s2.refreshToken["client-gone"]; ok {
+	if _, ok := s2.refreshToken[hashRefreshToken("client-gone")]; ok {
 		t.Error("a token for a deleted client was loaded")
 	}
-	ar, ok := s2.refreshToken["live"]
+	ar, ok := s2.refreshToken[hashRefreshToken("live")]
 	if !ok {
 		t.Fatal("the live token was not loaded")
 	}
@@ -129,7 +129,7 @@ func TestRefreshGrantAcrossRestart(t *testing.T) {
 	s1 := newRefreshStoreServer(t, dir)
 	s1.lc = newTestWhoIsClient(t, user, false)
 	s1.mu.Lock()
-	s1.refreshToken["first"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("first")] = &AuthRequest{
 		FunnelRP:   s1.funnelClients["test-client"],
 		ClientID:   "test-client",
 		Scopes:     []string{"openid"},
@@ -182,7 +182,7 @@ func TestFailedRefreshStaysSpentAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	s1 := newRefreshStoreServer(t, dir)
 	s1.mu.Lock()
-	s1.refreshToken["first"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("first")] = &AuthRequest{
 		FunnelRP:   s1.funnelClients["test-client"],
 		ClientID:   "test-client",
 		RemoteUser: refreshStoreTestUser(),
@@ -206,7 +206,7 @@ func TestFailedRefreshStaysSpentAcrossRestart(t *testing.T) {
 	}
 
 	s2 := newRefreshStoreServer(t, dir)
-	if _, ok := s2.refreshToken["first"]; ok {
+	if _, ok := s2.refreshToken[hashRefreshToken("first")]; ok {
 		t.Error("a spent token came back after restart")
 	}
 }
@@ -215,7 +215,7 @@ func TestDeletingClientRemovesSavedTokens(t *testing.T) {
 	dir := t.TempDir()
 	s1 := newRefreshStoreServer(t, dir)
 	s1.mu.Lock()
-	s1.refreshToken["first"] = &AuthRequest{
+	s1.refreshToken[hashRefreshToken("first")] = &AuthRequest{
 		FunnelRP:  s1.funnelClients["test-client"],
 		ClientID:  "test-client",
 		ValidTill: time.Now().Add(time.Hour),
@@ -256,4 +256,50 @@ func TestLoadRefreshTokensCorruptFile(t *testing.T) {
 	if len(s.refreshToken) != 0 {
 		t.Errorf("tokens loaded from a corrupt file: %d", len(s.refreshToken))
 	}
+}
+
+// The file must not hold anything that works as a refresh token, nor the parts
+// of the WhoIs result that a refresh does not need.
+func TestRefreshTokensFileContents(t *testing.T) {
+	dir := t.TempDir()
+	s := newRefreshStoreServer(t, dir)
+
+	const rt = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	user := refreshStoreTestUser()
+	user.Node.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("203.0.113.9:41641")}
+	user.Node.Hostinfo = (&tailcfg.Hostinfo{Hostname: "secret-hostname"}).View()
+	user.UserProfile.ProfilePicURL = "https://example.com/pic.jpg"
+	user.CapMap = tailcfg.PeerCapMap{
+		tailcfg.PeerCapabilityTsIDP: {`{"extraClaims":{"grant-detail":"x"}}`},
+	}
+
+	s.mu.Lock()
+	s.refreshToken[hashRefreshToken(rt)] = &AuthRequest{
+		FunnelRP:   s.funnelClients["test-client"],
+		ClientID:   "test-client",
+		RemoteUser: user,
+		ValidTill:  time.Now().Add(time.Hour),
+	}
+	s.saveRefreshTokensLocked()
+	s.mu.Unlock()
+
+	b, err := os.ReadFile(filepath.Join(dir, refreshTokensFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{rt, "203.0.113.9", "secret-hostname", "pic.jpg", "grant-detail"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("refresh tokens file contains %q:\n%s", bad, b)
+		}
+	}
+	if !strings.Contains(string(b), hashRefreshToken(rt)) {
+		t.Error("refresh tokens file does not contain the token's hash")
+	}
+
+	// The in-memory copy is left whole; only the file is trimmed.
+	s.mu.Lock()
+	if s.refreshToken[hashRefreshToken(rt)].RemoteUser.CapMap == nil {
+		t.Error("saving trimmed the in-memory WhoIs result")
+	}
+	s.mu.Unlock()
 }

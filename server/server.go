@@ -57,7 +57,7 @@ type IDPServer struct {
 	mu            sync.Mutex               // guards the fields below
 	code          map[string]*AuthRequest  // keyed by random hex
 	accessToken   map[string]*AuthRequest  // keyed by random hex
-	refreshToken  map[string]*AuthRequest  // keyed by random hex
+	refreshToken  map[string]*AuthRequest  // keyed by hashRefreshToken of random hex
 	funnelClients map[string]*FunnelClient // keyed by client ID
 
 	// persistRefreshTokens is set by LoadRefreshTokens. When true, every

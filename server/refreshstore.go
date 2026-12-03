@@ -4,6 +4,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +14,21 @@ import (
 	"path/filepath"
 	"time"
 
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
 	"tailscale.com/util/mak"
 )
 
 const refreshTokensFile = "oidc-refresh-tokens.json"
+
+// hashRefreshToken returns the key under which refresh token rt is stored in
+// s.refreshToken and in the refresh tokens file. Only the SHA-256 of a token is
+// kept, so that neither the file nor the map yields a token that works. The
+// token is 32 random bytes, so a plain hash is enough.
+func hashRefreshToken(rt string) string {
+	sum := sha256.Sum256([]byte(rt))
+	return hex.EncodeToString(sum[:])
+}
 
 // refreshTokensPath returns the path to the refresh tokens file.
 func (s *IDPServer) refreshTokensPath() string {
@@ -54,8 +67,8 @@ func (s *IDPServer) LoadRefreshTokens() error {
 	}
 
 	now := time.Now()
-	for rt, ar := range stored {
-		if rt == "" || ar == nil {
+	for key, ar := range stored {
+		if key == "" || ar == nil {
 			continue
 		}
 		if !ar.ValidTill.IsZero() && now.After(ar.ValidTill) {
@@ -71,7 +84,7 @@ func (s *IDPServer) LoadRefreshTokens() error {
 			}
 			ar.FunnelRP = client
 		}
-		mak.Set(&s.refreshToken, rt, ar)
+		mak.Set(&s.refreshToken, key, ar)
 	}
 	return nil
 }
@@ -93,14 +106,15 @@ func (s *IDPServer) saveRefreshTokensLocked() {
 // Caller must hold s.mu lock
 func (s *IDPServer) storeRefreshTokensLocked() error {
 	stored := make(map[string]*AuthRequest, len(s.refreshToken))
-	for rt, ar := range s.refreshToken {
+	for key, ar := range s.refreshToken {
 		c := *ar
 		if ar.FunnelRP != nil {
 			// The client, with its secret, is already in the clients
 			// file. Keep only what is needed to find it again.
 			c.FunnelRP = &FunnelClient{ID: ar.FunnelRP.ID}
 		}
-		stored[rt] = &c
+		c.RemoteUser = storedRemoteUser(ar.RemoteUser)
+		stored[key] = &c
 	}
 
 	b, err := json.Marshal(stored)
@@ -125,8 +139,41 @@ func (s *IDPServer) storeRefreshTokensLocked() error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// storedRemoteUser returns the part of who that is saved with a refresh token.
+//
+// A refresh does not use the saved WhoIs result to build tokens: it asks
+// tailscaled again (see recheckRefreshUser), which needs only the node's ID,
+// owner and address. The rest of the WhoIs result (node keys, endpoints,
+// Hostinfo, the grants in CapMap) is not written to disk.
+func storedRemoteUser(who *apitype.WhoIsResponse) *apitype.WhoIsResponse {
+	if who == nil {
+		return nil
+	}
+	out := &apitype.WhoIsResponse{}
+	if n := who.Node; n != nil {
+		out.Node = &tailcfg.Node{
+			ID:        n.ID,
+			StableID:  n.StableID,
+			Name:      n.Name,
+			User:      n.User,
+			Addresses: n.Addresses,
+		}
+	}
+	if up := who.UserProfile; up != nil {
+		out.UserProfile = &tailcfg.UserProfile{
+			ID:        up.ID,
+			LoginName: up.LoginName,
+		}
+	}
+	return out
 }
