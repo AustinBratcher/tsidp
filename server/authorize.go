@@ -139,6 +139,17 @@ func (s *IDPServer) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	ar.Scopes = validatedScopes
 
+	// Custom scopes the user has no grant for are dropped when the tokens
+	// are issued. Refuse here if that would leave nothing, rather than issue
+	// a token with no scope.
+	if granted, err := s.grantScopes(ar.Scopes, who); err != nil {
+		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "failed to check scope grants", err)
+		return
+	} else if len(granted) == 0 {
+		redirectAuthError(w, r, redirectURI, ecInvalidScope, "none of the requested scopes are granted", state)
+		return
+	}
+
 	// Handle PKCE parameters (RFC 7636)
 	if codeChallenge := uq.Get("code_challenge"); codeChallenge != "" {
 		ar.CodeChallenge = codeChallenge
@@ -184,7 +195,7 @@ func (s *IDPServer) validateScopes(requestedScopes []string) ([]string, error) {
 	}
 
 	validatedScopes := make([]string, 0, len(requestedScopes))
-	supportedScopes := openIDSupportedScopes.AsSlice()
+	supportedScopes := s.supportedScopes().AsSlice()
 
 	for _, scope := range requestedScopes {
 		if supported := slices.Contains(supportedScopes, scope); !supported {

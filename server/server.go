@@ -60,6 +60,11 @@ type IDPServer struct {
 	refreshToken  map[string]*AuthRequest  // keyed by random hex
 	funnelClients map[string]*FunnelClient // keyed by client ID
 
+	// additionalScopes are custom scopes accepted and advertised in addition
+	// to openIDSupportedScopes. Set by SetAdditionalScopes before serving and
+	// read-only afterwards.
+	additionalScopes []string
+
 	// for bypassing application capability checks for testing
 	// see issue #44
 	bypassAppCapCheck bool

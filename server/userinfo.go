@@ -106,7 +106,7 @@ func (s *IDPServer) serveUserInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	userInfoMap, err := withExtraClaims(ui.toMap(), filtered)
+	userInfoMap, err := withExtraClaims(ui.toMap(), s.claimRules(filtered))
 	if err != nil {
 		writeHTTPError(w, r, http.StatusBadRequest, ecInvalidRequest, "failed to process user claims", err)
 		return

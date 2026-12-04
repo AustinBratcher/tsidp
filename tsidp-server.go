@@ -48,6 +48,7 @@ var (
 	flagAdvertiseTags      = flag.String("advertise-tags", envknob.String("TS_ADVERTISE_TAGS"), "comma-separated advertise tags (e.g. tag:tsidp,tag:server); required when using OAuth client secrets")
 	flagAuthKeyFile        = flag.String("authkey-file", envknob.String("TS_AUTHKEY_FILE"), "read the Tailscale auth key from this file instead of TS_AUTHKEY (e.g. for Docker/Kubernetes secrets); don't set both")
 	flagLoginServer        = flag.String("login-server", envknob.String("TS_LOGIN_SERVER"), "base URL of the control server to use instead of the Tailscale default (e.g. a Headscale server); empty means the Tailscale default")
+	flagAdditionalScopes   = flag.String("additional-scopes", envknob.String("TSIDP_ADDITIONAL_SCOPES"), "space-separated custom OAuth scopes to accept and advertise in addition to openid, email, profile and offline_access; a user is only issued one listed in extraClaims \"scope\" of their tsidp grant")
 
 	// application logging levels
 	flagLogLevel = flag.String("log", cmp.Or(envknob.String("TSIDP_LOG"), "info"), "log levels: debug, info, warn, error")
@@ -93,6 +94,12 @@ func main() {
 	loginServer, err := parseLoginServer(*flagLoginServer)
 	if err != nil {
 		slog.Error("invalid -login-server", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	additionalScopes, err := server.ParseAdditionalScopes(*flagAdditionalScopes)
+	if err != nil {
+		slog.Error("invalid -additional-scopes", slog.Any("error", err))
 		os.Exit(1)
 	}
 
@@ -235,6 +242,19 @@ func main() {
 		*flagUseLocalTailscaled,
 		*flagEnableSTS,
 	)
+
+	if err := srv.SetAdditionalScopes(additionalScopes); err != nil {
+		slog.Error("invalid -additional-scopes", slog.Any("error", err))
+		os.Exit(1)
+	}
+	if len(additionalScopes) > 0 {
+		slog.Info("additional scopes enabled", slog.Any("scopes", additionalScopes))
+	}
+	for _, scope := range additionalScopes {
+		if strings.Contains(scope, ",") {
+			slog.Warn("additional scope contains a comma; scopes are separated by spaces", slog.String("scope", scope))
+		}
+	}
 
 	srv.SetServerURL(strings.TrimSuffix(st.Self.DNSName, "."), *flagPort)
 
