@@ -466,7 +466,7 @@ func TestCustomScopesFlow(t *testing.T) {
 				if got := f.introspectScope(tok.AccessToken); got != st.wantScope {
 					t.Errorf("refresh %d: introspect scope = %q, want %q", i, got, st.wantScope)
 				}
-				if got := strings.Join(f.srv.refreshToken[tok.RefreshToken].Scopes, " "); got != st.wantScope {
+				if got := strings.Join(f.srv.refreshToken[hashRefreshToken(tok.RefreshToken)].Scopes, " "); got != st.wantScope {
 					t.Errorf("refresh %d: stored refresh grant scope = %q, want %q", i, got, st.wantScope)
 				}
 				if _, ok := raw["scope"]; ok != st.wantResp {
@@ -670,6 +670,117 @@ func TestCustomScopesTokenExchange(t *testing.T) {
 			at, _ := resp["access_token"].(string)
 			if got := f.introspectScope(at); got != tt.wantScope {
 				t.Errorf("exchanged token scope = %q, want %q", got, tt.wantScope)
+			}
+		})
+	}
+}
+
+// restartScopeFlow returns a new server that loads the refresh tokens f.srv
+// saved, as after a restart, with additional scopes configured afresh and
+// WhoIs returning who.
+func (f *scopeFlow) restart(additional []string, who *apitype.WhoIsResponse) *scopeFlow {
+	f.t.Helper()
+	whois := &whoisRoundTripper{response: who}
+	srv := setupTestServer(f.t, &local.Client{Transport: whois})
+	srv.stateDir = f.srv.stateDir
+	srv.refreshToken = make(map[string]*AuthRequest)
+	srv.funnelClients[scopeFlowClientID].RedirectURIs = []string{scopeFlowRedirectURI}
+	if err := srv.SetAdditionalScopes(additional); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := srv.LoadRefreshTokens(); err != nil {
+		f.t.Fatalf("LoadRefreshTokens: %v", err)
+	}
+	return &scopeFlow{t: f.t, srv: srv, whois: whois}
+}
+
+// TestCustomScopesAcrossRestart checks custom scopes on refresh tokens saved
+// to disk and loaded after a restart. The saved grant holds only the granted
+// scopes, and the saved WhoIs record has no CapMap, so a refresh must check
+// the grant against the fresh WhoIs result.
+func TestCustomScopesAcrossRestart(t *testing.T) {
+	granted := func() *apitype.WhoIsResponse {
+		return refreshRecheckWhoIs(501, "alice@example.com", map[string]any{"scope": testCustomScope})
+	}
+	ungranted := func() *apitype.WhoIsResponse {
+		return refreshRecheckWhoIs(501, "alice@example.com", map[string]any{"role": "admin"})
+	}
+	const requested = "openid " + testCustomScope
+
+	tests := []struct {
+		name          string
+		loginWho      func() *apitype.WhoIsResponse
+		wantStored    string // scopes of the grant loaded from disk
+		afterAdd      []string
+		afterWho      func() *apitype.WhoIsResponse
+		wantRefreshed string
+	}{
+		{
+			name:          "granted scope kept, checked against fresh WhoIs",
+			loginWho:      granted,
+			wantStored:    requested,
+			afterAdd:      []string{testCustomScope},
+			afterWho:      granted,
+			wantRefreshed: requested,
+		},
+		{
+			name:          "grant revoked while down",
+			loginWho:      granted,
+			wantStored:    requested,
+			afterAdd:      []string{testCustomScope},
+			afterWho:      ungranted,
+			wantRefreshed: "openid",
+		},
+		{
+			name:          "scope removed from config while down",
+			loginWho:      granted,
+			wantStored:    requested,
+			afterAdd:      nil,
+			afterWho:      granted,
+			wantRefreshed: "openid",
+		},
+		{
+			name:          "ungranted scope is not saved and not restored",
+			loginWho:      ungranted,
+			wantStored:    "openid",
+			afterAdd:      []string{testCustomScope},
+			afterWho:      granted,
+			wantRefreshed: "openid",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newScopeFlow(t, []string{testCustomScope}, tt.loginWho())
+			if err := f.srv.LoadRefreshTokens(); err != nil {
+				t.Fatalf("LoadRefreshTokens: %v", err)
+			}
+			tok, _ := f.login(requested)
+
+			f2 := f.restart(tt.afterAdd, tt.afterWho())
+			key := hashRefreshToken(tok.RefreshToken)
+			stored, ok := f2.srv.refreshToken[key]
+			if !ok {
+				t.Fatal("refresh token not loaded from disk")
+			}
+			if got := strings.Join(stored.Scopes, " "); got != tt.wantStored {
+				t.Errorf("loaded grant scopes = %q, want %q", got, tt.wantStored)
+			}
+			if stored.RemoteUser == nil || stored.RemoteUser.CapMap != nil {
+				t.Fatalf("loaded grant RemoteUser = %+v, want one without CapMap", stored.RemoteUser)
+			}
+
+			tok2, _ := f2.refresh(tok.RefreshToken)
+			if got := f2.introspectScope(tok2.AccessToken); got != tt.wantRefreshed {
+				t.Errorf("introspect scope after refresh = %q, want %q", got, tt.wantRefreshed)
+			}
+			if got := strings.Join(f2.srv.refreshToken[hashRefreshToken(tok2.RefreshToken)].Scopes, " "); got != tt.wantRefreshed {
+				t.Errorf("new refresh grant scopes = %q, want %q", got, tt.wantRefreshed)
+			}
+
+			// What is saved after the refresh is the filtered set too.
+			f3 := f2.restart(tt.afterAdd, tt.afterWho())
+			if got := strings.Join(f3.srv.refreshToken[hashRefreshToken(tok2.RefreshToken)].Scopes, " "); got != tt.wantRefreshed {
+				t.Errorf("saved grant after refresh = %q, want %q", got, tt.wantRefreshed)
 			}
 		})
 	}

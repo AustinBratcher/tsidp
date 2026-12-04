@@ -257,8 +257,9 @@ func (s *IDPServer) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	rtKey := hashRefreshToken(rt)
 	s.mu.Lock()
-	ar, ok := s.refreshToken[rt]
+	ar, ok := s.refreshToken[rtKey]
 	if ok && ar.ValidTill.Before(time.Now()) {
 		ok = false
 	}
@@ -266,7 +267,12 @@ func (s *IDPServer) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Reque
 	// Delete the refresh token so it can not be reused. It is intentional that
 	// refresh tokens can only be used once to prevent various race conditions.
 	// If the response is an error the user will have to reauthenticate.
-	delete(s.refreshToken, rt)
+	if _, found := s.refreshToken[rtKey]; found {
+		delete(s.refreshToken, rtKey)
+		// Save now, not only when the replacement is issued, so that a
+		// used token does not come back if tsidp restarts.
+		s.saveRefreshTokensLocked()
+	}
 
 	s.mu.Unlock()
 
@@ -704,7 +710,8 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 	// Create a refresh token from the access token with longer validity
 	rtAuth := *ar // copy the authRequest
 	rtAuth.ValidTill = iat.Add(RefreshTokenDuration)
-	mak.Set(&s.refreshToken, rt, &rtAuth)
+	mak.Set(&s.refreshToken, hashRefreshToken(rt), &rtAuth)
+	s.saveRefreshTokensLocked()
 	s.mu.Unlock()
 
 	slog.Info("token issued",
