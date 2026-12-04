@@ -60,6 +60,11 @@ type IDPServer struct {
 	refreshToken  map[string]*AuthRequest  // keyed by hashRefreshToken of random hex
 	funnelClients map[string]*FunnelClient // keyed by client ID
 
+	// additionalScopes are custom scopes accepted and advertised in addition
+	// to openIDSupportedScopes. Set by SetAdditionalScopes before serving and
+	// read-only afterwards.
+	additionalScopes []string
+
 	// persistRefreshTokens is set by LoadRefreshTokens. When true, every
 	// change to refreshToken is written to the state directory.
 	persistRefreshTokens bool

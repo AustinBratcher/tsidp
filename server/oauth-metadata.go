@@ -107,7 +107,7 @@ func (s *IDPServer) serveOpenIDConfig(w http.ResponseWriter, r *http.Request) {
 		UserInfoEndpoint:                  s.serverURL + "/userinfo",
 		TokenEndpoint:                     s.serverURL + "/token",
 		IntrospectionEndpoint:             s.serverURL + "/introspect",
-		ScopesSupported:                   openIDSupportedScopes,
+		ScopesSupported:                   s.supportedScopes(),
 		ResponseTypesSupported:            openIDSupportedReponseTypes,
 		SubjectTypesSupported:             openIDSupportedSubjectTypes,
 		ClaimsSupported:                   openIDSupportedClaims,
@@ -164,7 +164,7 @@ func (s *IDPServer) serveOAuthMetadata(w http.ResponseWriter, r *http.Request) {
 		JWKS_URI:                           s.serverURL + "/.well-known/jwks.json",
 		ResponseTypesSupported:             openIDSupportedReponseTypes,
 		GrantTypesSupported:                views.SliceOf(grantTypes),
-		ScopesSupported:                    openIDSupportedScopes,
+		ScopesSupported:                    s.supportedScopes(),
 		TokenEndpointAuthMethodsSupported:  oauthSupportedTokenEndpointAuthMethods,
 		ResourceIndicatorsSupported:        true, // RFC 8707 support
 		AuthorizationDetailsTypesSupported: views.SliceOf([]string{"resource_indicators"}),

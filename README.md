@@ -174,6 +174,42 @@ $ TAILSCALE_USE_WIP_CODE=1 TS_AUTHKEY={YOUR_TAILSCALE_AUTHKEY} TSNET_FORCE_LOGIN
 ],
 ```
 
+### Custom OAuth scopes
+
+By default tsidp only accepts the `openid`, `email`, `profile` and `offline_access` scopes, and refuses a sign-in that asks for any other scope with `invalid_scope`. To issue your own scopes on access tokens (for example so that a resource server can require `coach.workouts.write` before allowing writes), list them with `-additional-scopes` (or `TSIDP_ADDITIONAL_SCOPES`), separated by spaces:
+
+```sh
+tsidp-server -additional-scopes "coach.workouts.read coach.workouts.write"
+```
+
+The additional scopes are accepted by `/authorize` and advertised in `scopes_supported` of both metadata documents. A user is only issued one that is listed in a `scope` entry of the `extraClaims` in their `tailscale.com/cap/tsidp` grant, either as a space-delimited string or as a list of strings:
+
+```hujson
+"grants": [
+  {
+    "src": ["group:coaches"],
+    "dst": ["tag:tsidp"],
+    "app": {
+      "tailscale.com/cap/tsidp": [
+        {
+          "extraClaims": {
+            "scope": ["coach.workouts.read", "coach.workouts.write"]
+            // or: "scope": "coach.workouts.read coach.workouts.write"
+          },
+        },
+      ],
+    },
+  },
+],
+```
+
+- A requested scope the user has no grant for is dropped and the sign-in goes ahead with the rest. The token response then includes a `scope` field with what was granted (RFC 6749 section 5.1). If nothing would be left, `/authorize` returns `invalid_scope`.
+- The granted scopes are what `/introspect` reports in `scope`, so resource servers should check scopes there.
+- On refresh, the grant is checked again: a scope whose grant has been removed is dropped from the new tokens. A refresh never adds a scope that was not issued at sign-in, even if the grant was added since; the user has to sign in again to get it.
+- A token exchange (`-enable-sts`) carries at most the scopes of the subject token.
+- With `-additional-scopes` set, the `scope` entry of `extraClaims` is only used as the grant list and is left out of the ID token and `/userinfo`. Without the flag it is passed through like any other extra claim, as before.
+- The standard scopes cannot be listed in `-additional-scopes`, and need no grant. Scope names must be valid RFC 6749 scope tokens (printable ASCII, no spaces, `"` or `\`); tsidp refuses to start otherwise.
+
 ## tsidp Configuration Options
 
 The `tsidp-server` is configured by several command-line flags:
@@ -189,6 +225,7 @@ The `tsidp-server` is configured by several command-line flags:
 | `-enable-sts`                  | Enable OAuth token exchange using RFC 8693                                                         | disabled |
 | `-advertise-tags <tags>`       | Comma-separated advertise tags (e.g. `tag:tsidp`). Required when using OAuth client secrets        | `""`     |
 | `-login-server <url>`          | Base URL of a non-Tailscale control server (e.g. Headscale). Must be an http(s) URL                | `""`     |
+| `-additional-scopes <scopes>`  | Space-separated custom OAuth scopes to accept and advertise. See [Custom OAuth scopes](#custom-oauth-scopes) | `""`     |
 | `-log <level>`                 | Set logging level: `debug`, `info`, `warn`, `error`                                                | `info`   |
 | `-debug-all-requests`          | For development. Prints all requests and responses                                                 | disabled |
 | `-debug-tsnet`                 | For development. Enables debug level logging with tsnet connection                                 | disabled |
@@ -234,6 +271,7 @@ The Docker image exposes the CLI flags through environment variables. If omitted
 | `TSIDP_USE_LOCAL_TAILSCALED=1`           | `-use-local-tailscaled`    |
 | `TSIDP_USE_FUNNEL=1`                     | `-funnel`                  |
 | `TSIDP_ENABLE_STS=1`                     | `-enable-sts`              |
+| `TSIDP_ADDITIONAL_SCOPES=<scopes>`       | `-additional-scopes <scopes>` |
 | `TSIDP_LOG=<level>`                      | `-log <level>`             |
 | `TSIDP_DEBUG_TSNET=1`                    | `-debug-tsnet`             |
 | `TSIDP_DEBUG_ALL_REQUESTS=1`             | `-debug-all-requests`      |

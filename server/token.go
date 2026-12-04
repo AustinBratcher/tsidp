@@ -49,6 +49,11 @@ type oidcTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token,omitempty"`
 	ExpiresIn    int    `json:"expires_in"`
+
+	// Scope is the granted scope. RFC 6749 section 5.1 requires it when it
+	// differs from the requested scope, which happens when a custom scope
+	// the user has no grant for is dropped. It is omitted otherwise.
+	Scope string `json:"scope,omitempty"`
 }
 
 // Claims types
@@ -498,6 +503,15 @@ func (s *IDPServer) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The exchanged token carries at most the subject token's scopes, which
+	// were filtered when it was issued. Filter again so a custom scope can
+	// never be added or survive a change in configuration.
+	exchangedScopes, err := s.grantScopes(ar.Scopes, who)
+	if err != nil {
+		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "failed to check scope grants", err)
+		return
+	}
+
 	// Generate new access token
 	newAccessToken := rands.HexString(32)
 	iat := time.Now()
@@ -516,7 +530,7 @@ func (s *IDPServer) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		NotValidBefore:   nbf,
 		RemoteUser:       who,
 		Resources:        allowedAudiences, // RFC 8707 resource indicators
-		Scopes:           ar.Scopes,        // Preserve original scopes
+		Scopes:           exchangedScopes,  // the subject token's scopes, re-checked
 		ActorInfo:        actorInfo,
 
 		// Preserve original RP context
@@ -578,6 +592,22 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 		writeHTTPError(w, r, http.StatusBadRequest, ecInvalidRequest, "tagged nodes not supported", nil)
 		return
 	}
+
+	// Drop custom scopes the user is not (or no longer) granted. This must
+	// happen before the tokens are stored, since the stored AuthRequest is
+	// what /introspect and later refreshes read. On refresh, ar.Scopes is the
+	// set granted last time, so a scope can be dropped but never gained.
+	requestedScopes := ar.Scopes
+	grantedScopes, err := s.grantScopes(requestedScopes, who)
+	if err != nil {
+		writeHTTPError(w, r, http.StatusBadRequest, ecInvalidRequest, "failed to check scope grants", err)
+		return
+	}
+	if len(grantedScopes) == 0 && len(requestedScopes) > 0 {
+		writeHTTPError(w, r, http.StatusBadRequest, ecInvalidScope, "none of the requested scopes are granted", nil)
+		return
+	}
+	ar.Scopes = grantedScopes
 
 	// Build audience claim - for exchanged tokens use audiences, otherwise use clientID + resources
 	var audience jwt.Audience
@@ -648,7 +678,7 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 		return
 	}
 
-	tsClaimsWithExtra, err := withExtraClaims(tsClaims.toMap(), rules)
+	tsClaimsWithExtra, err := withExtraClaims(tsClaims.toMap(), s.claimRules(rules))
 	if err != nil {
 		writeHTTPError(w, r, http.StatusBadRequest, ecInvalidRequest, "failed to merge extra claims", err)
 		return
@@ -691,14 +721,19 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 		slog.String("redirect_uri", ar.RedirectURI),
 	)
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(oidcTokenResponse{
+	resp := oidcTokenResponse{
 		AccessToken:  at,
 		TokenType:    "Bearer",
 		ExpiresIn:    5 * 60,
 		IDToken:      token,
 		RefreshToken: rt,
-	}); err != nil {
+	}
+	if !slices.Equal(grantedScopes, requestedScopes) {
+		resp.Scope = strings.Join(grantedScopes, " ")
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "internal server error", err)
 	}
 }
