@@ -6,6 +6,8 @@ permissions:
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "*"
 
@@ -26,6 +28,12 @@ on:
     paths:
       - ".github/workflows/containers.yaml"
 
+# Serialise runs per ref so an older build cannot overwrite a moving tag
+# (such as "main") after a newer one.
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-maybe-push:
     runs-on: ubuntu-latest
@@ -36,49 +44,100 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Determine docker image tags
+        id: image_tags
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.event.inputs.tag }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # Publish under the repository running the workflow; GHCR requires
+          # a lowercase name.
+          IMAGE="ghcr.io/${REPOSITORY,,}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          # the commit actually checked out (differs from github.sha when
+          # dispatched with a tag input)
+          REVISION="$(git rev-parse HEAD)"
+          echo "revision=${REVISION}" >> "$GITHUB_OUTPUT"
+
+          # For PRs to this file tag the container "pull_request_test"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            echo "tags=${IMAGE}:pull_request_test" >> "$GITHUB_OUTPUT"
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # For push to main: tag "main" and "sha-<short sha>"; "latest" is
+          # left for releases.
+          if [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/main" ]; then
+            DESCRIBE="$(git describe --tags --always)"
+            echo "tags=${IMAGE}:main,${IMAGE}:sha-${REVISION::7}" >> "$GITHUB_OUTPUT"
+            echo "version=${DESCRIBE#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # For tag push: use the tag name and also push "latest"
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF#refs/tags/}"
+            echo "tags=${IMAGE}:${TAG},${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # For workflow_dispatch: use the provided tag
+          echo "tags=${IMAGE}:${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
       - name: Log in to GitHub Container Registry
+        # only needed when pushing (see the push condition below)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push)
         uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1 # 3.5.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Determine docker image tags
-        id: image_tags
-        env:
-          TAG: ${{ github.event.inputs.tag }}
-          REF: ${{ github.ref }}
-        run: |
-          # For PRs to this file tag the container "pull_request_test"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "tags=ghcr.io/tailscale/tsidp:pull_request_test" >> $GITHUB_OUTPUT
-            echo "version=dev" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # For tag push: use the tag name and also push "latest"
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${REF#refs/tags/}"
-            echo "tags=ghcr.io/tailscale/tsidp:${TAG},ghcr.io/tailscale/tsidp:latest" >> $GITHUB_OUTPUT
-            echo "version=${TAG#v}" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # For workflow_dispatch: use the provided tag
-          echo "tags=ghcr.io/tailscale/tsidp:${TAG}" >> $GITHUB_OUTPUT
-          echo "version=${TAG#v}" >> $GITHUB_OUTPUT
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # 3.11.1
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile
-          # only push on tags or manually triggered with inputs.push set
+          # only push on main/tags or manually triggered with inputs.push set
           push: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push) }}
           tags: ${{ steps.image_tags.outputs.tags }}
           platforms: linux/amd64,linux/arm64
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.image_tags.outputs.revision }}
+            org.opencontainers.image.version=${{ steps.image_tags.outputs.version }}
           build-args: |
             VERSION=${{ steps.image_tags.outputs.version }}
+
+      - name: Write image digest to job summary
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push)
+        env:
+          IMAGE: ${{ steps.image_tags.outputs.image }}
+          TAGS: ${{ steps.image_tags.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.image_tags.outputs.version }}
+        run: |
+          {
+            echo "### Published image"
+            echo
+            echo "Pin by digest:"
+            echo
+            echo '```'
+            echo "${IMAGE}@${DIGEST}"
+            echo '```'
+            echo
+            echo "Version: \`${VERSION}\`"
+            echo
+            echo "Tags:"
+            echo
+            for t in ${TAGS//,/ }; do echo "- \`${t}\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
