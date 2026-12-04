@@ -193,6 +193,10 @@ The `tsidp-server` is configured by several command-line flags:
 | `-debug-all-requests`          | For development. Prints all requests and responses                                                 | disabled |
 | `-debug-tsnet`                 | For development. Enables debug level logging with tsnet connection                                 | disabled |
 
+### Refresh tokens across restarts
+
+tsidp saves refresh tokens to `oidc-refresh-tokens.json` in the `-dir` state directory (mode `0600`, next to `oidc-funnel-clients.json`), so relying parties stay signed in when tsidp restarts. The file is keyed by the SHA-256 hash of each token, not the token itself, and holds the grant (client ID, scopes, resources, expiry) and the user's node ID, owner and Tailscale address; client secrets and the rest of the WhoIs result are not written. Every refresh still re-checks the user with tailscaled. Access tokens and authorization codes are short-lived and are not saved. Deleting the file signs every relying party out; tokens whose client has been deleted are dropped at startup.
+
 ### CLI Environment Variables
 
 The `tsidp-server` binary is configured through the CLI flags above. However, there are several environment variables that configure the libraries `tsidp-server` uses to connect to the tailnet.

@@ -245,6 +245,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Load refresh tokens saved by an earlier run, and save them from now on,
+	// so relying parties stay signed in across restarts. A file that cannot
+	// be read is not fatal: users sign in again, as they did before.
+	if err := srv.LoadRefreshTokens(); err != nil {
+		slog.Error("could not load refresh tokens; continuing without them", slog.Any("error", err))
+	}
+
 	slog.Info("tsidp server started", slog.String("server_url", srv.ServerURL()))
 
 	if *flagLocalPort != -1 {
